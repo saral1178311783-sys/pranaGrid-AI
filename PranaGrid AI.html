@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="obsidian">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PranaGrid AI – Urban Heat & Air-Quality Resilience</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script>
+tailwind.config={theme:{extend:{colors:{bg:'var(--bg)',card:'var(--card)',fg:'var(--fg)',mute:'var(--mute)',line:'var(--line)',ac:'var(--ac)',onac:'var(--onac)',ac2:'var(--ac2)'},fontFamily:{head:['"Space Grotesk"','system-ui','sans-serif'],body:['Inter','system-ui','sans-serif']}}}}
+</script>
+<style>
+:root,[data-theme=obsidian]{--bg:#0b0f14;--card:#131a22;--fg:#e8eef5;--mute:#9fb0c3;--line:#243040;--ac:#22d3ee;--onac:#04222a;--ac2:#fbbf24;color-scheme:dark}
+[data-theme=solar]{--bg:#fffaf0;--card:#ffffff;--fg:#1c1917;--mute:#57534e;--line:#e2d9c4;--ac:#c2410c;--onac:#ffffff;--ac2:#0f766e;color-scheme:light}
+[data-theme=emerald]{--bg:#04120d;--card:#0a1f17;--fg:#e6f7ee;--mute:#9cc9b3;--line:#17402f;--ac:#34d399;--onac:#032016;--ac2:#a3e635;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:Inter,system-ui,sans-serif;font-size:16px;line-height:1.5;margin:0;transition:background .3s,color .3s}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+.glass{background:color-mix(in srgb,var(--card) 72%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+:focus-visible{outline:3px solid var(--ac2);outline-offset:2px}
+button,a,select,input{min-height:44px}
+.pg{animation:in .35s ease both}
+@keyframes in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.pg{animation:none}*{transition:none!important}}
+input[type=range]{accent-color:var(--ac);width:100%}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+"use strict";
+const { useState, useEffect, useRef, useMemo } = React;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+/* ---- shared city data ---- */
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const CITY = [];
+for (let i = -3; i <= 3; i++)
+    for (let j = -3; j <= 3; j++) {
+        if (!i || !j)
+            continue;
+        const h = 1 + rnd() * 3.2;
+        CITY.push({ id: CITY.length + 1, i, j, h, base: 37 + rnd() * 7 + (h > 3 ? 1 : 0), aqiB: 150 + rnd() * 110 });
+    }
+const temp = (b, d) => b.base - d.roof * 3.5 - d.garden * 2.2 - d.tree * 2.8;
+const aqi = (b, d) => b.aqiB - d.garden * 25 - d.tree * 30;
+const avg = (f, d) => CITY.reduce((s, b) => s + f(b, d), 0) / CITY.length;
+/* ---- 3D scene ---- */
+function facadeTex(seedN) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 256;
+    const x = c.getContext('2d');
+    let s = seedN;
+    const R = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    x.fillStyle = '#b9b4aa';
+    x.fillRect(0, 0, 256, 256);
+    for (let n = 0; n < 900; n++) {
+        x.fillStyle = 'rgba(0,0,0,' + R() * .06 + ')';
+        x.fillRect(R() * 256, R() * 256, 2, 2);
+    }
+    for (let r = 0; r < 4; r++)
+        for (let k = 0; k < 4; k++) {
+            const px = k * 64 + 10, py = r * 64 + 14, lit = R() > .55;
+            x.fillStyle = '#4a4f55';
+            x.fillRect(px - 2, py - 2, 48, 40);
+            const g = x.createLinearGradient(px, py, px, py + 36);
+            if (lit) {
+                g.addColorStop(0, '#ffe2a0');
+                g.addColorStop(1, '#ffb454');
+            }
+            else {
+                g.addColorStop(0, '#9fc4e0');
+                g.addColorStop(1, '#3d5a73');
+            }
+            x.fillStyle = g;
+            x.fillRect(px, py, 44, 36);
+            x.fillStyle = 'rgba(255,255,255,.18)';
+            x.fillRect(px, py, 44, 8);
+            x.fillStyle = '#4a4f55';
+            x.fillRect(px + 21, py, 2, 36);
+        }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.encoding = THREE.sRGBEncoding;
+    t.anisotropy = 4;
+    return t;
+}
+function skyTex() {
+    const c = document.createElement('canvas');
+    c.width = 2;
+    c.height = 256;
+    const x = c.getContext('2d');
+    const g = x.createLinearGradient(0, 0, 0, 256);
+    g.addColorStop(0, '#5d8fc7');
+    g.addColorStop(.6, '#bcd6ee');
+    g.addColorStop(1, '#f3e3c7');
+    x.fillStyle = g;
+    x.fillRect(0, 0, 2, 256);
+    const t = new THREE.CanvasTexture(c);
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+}
+function Scene({ lv, auto, onPick, sel, label }) {
+    const host = useRef(), L = useRef(lv), S = useRef(sel);
+    L.current = lv;
+    S.current = sel;
+    useEffect(() => {
+        const el = host.current, W = () => el.clientWidth || 600, H = () => el.clientHeight || 400;
+        const r = new THREE.WebGLRenderer({ antialias: true });
+        r.setPixelRatio(Math.min(devicePixelRatio, 2));
+        r.setSize(W(), H());
+        r.shadowMap.enabled = true;
+        r.shadowMap.type = THREE.PCFSoftShadowMap;
+        r.toneMapping = THREE.ACESFilmicToneMapping;
+        r.toneMappingExposure = 1.15;
+        r.outputEncoding = THREE.sRGBEncoding;
+        el.appendChild(r.domElement);
+        const sc = new THREE.Scene();
+        sc.background = skyTex();
+        sc.fog = new THREE.Fog(0xcfdbe6, 24, 52);
+        const cam = new THREE.PerspectiveCamera(45, W() / H(), .1, 100);
+        sc.add(new THREE.HemisphereLight(0xdaeaff, 0x6b6254, .7));
+        const dl = new THREE.DirectionalLight(0xfff1d6, 1.25);
+        dl.position.set(9, 15, 7);
+        dl.castShadow = true;
+        dl.shadow.mapSize.set(2048, 2048);
+        Object.assign(dl.shadow.camera, { left: -15, right: 15, top: 15, bottom: -15, near: 1, far: 45 });
+        dl.shadow.bias = -.0004;
+        sc.add(dl);
+        const g = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: 0x6e7279, roughness: .95 }));
+        g.rotation.x = -Math.PI / 2;
+        g.receiveShadow = true;
+        sc.add(g);
+        [[0, 0, .9, 24], [0, 0, 24, .9]].forEach(([x, z, w, d]) => {
+            const rd = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ color: 0x2c2f34, roughness: .9 }));
+            rd.rotation.x = -Math.PI / 2;
+            rd.position.set(x, .01, z);
+            rd.receiveShadow = true;
+            sc.add(rd);
+            const ln = new THREE.Mesh(new THREE.PlaneGeometry(w > d ? .05 : w * .9, w > d ? d * .9 : .05), new THREE.MeshBasicMaterial({ color: 0xe8e2b8 }));
+            ln.rotation.x = -Math.PI / 2;
+            ln.position.set(x, .02, z);
+            sc.add(ln);
+        });
+        const baseTex = facadeTex(11);
+        const ms = CITY.map(b => {
+            const tx = baseTex.clone();
+            tx.needsUpdate = true;
+            tx.repeat.set(1, Math.max(1, Math.round(b.h * .9)));
+            const m = new THREE.Mesh(new THREE.BoxGeometry(1.5, b.h, 1.5), new THREE.MeshStandardMaterial({ map: tx, roughness: .6, metalness: .12 }));
+            m.position.set(b.i * 2.3, b.h / 2, b.j * 2.3);
+            m.userData = b;
+            m.castShadow = m.receiveShadow = true;
+            const roof = new THREE.Mesh(new THREE.BoxGeometry(1.56, .14, 1.56), new THREE.MeshStandardMaterial({ color: 0xf8fafc, transparent: true, opacity: 0, roughness: .5 }));
+            roof.position.y = b.h / 2 + .07;
+            roof.castShadow = true;
+            m.add(roof);
+            const gd = new THREE.Mesh(new THREE.BoxGeometry(.1, b.h * .75, 1.1), new THREE.MeshStandardMaterial({ color: 0x2e7d32, roughness: 1 }));
+            gd.position.set(.8, 0, 0);
+            gd.scale.y = .001;
+            m.add(gd);
+            m.userData.roof = roof;
+            m.userData.gd = gd;
+            sc.add(m);
+            return m;
+        });
+        const trees = [];
+        for (let k = -8; k <= 8; k += 1.6) {
+            [[-1.2, k], [1.2, k], [k, -1.2], [k, 1.2]].forEach(([x, z]) => {
+                if (Math.abs(x) < .5 && Math.abs(z) < .5)
+                    return;
+                const t = new THREE.Group();
+                const tr = new THREE.Mesh(new THREE.CylinderGeometry(.07, .1, .7, 6), new THREE.MeshStandardMaterial({ color: 0x5b4030, roughness: 1 }));
+                tr.position.y = .35;
+                tr.castShadow = true;
+                t.add(tr);
+                const fo = new THREE.Mesh(new THREE.IcosahedronGeometry(.5, 1), new THREE.MeshStandardMaterial({ color: 0x2f8f46, roughness: .9, flatShading: true }));
+                fo.position.y = 1.1;
+                fo.castShadow = true;
+                t.add(fo);
+                t.position.set(x, 0, z);
+                t.scale.setScalar(.001);
+                sc.add(t);
+                trees.push(t);
+            });
+        }
+        const cars = [];
+        const cc = [0xc0392b, 0x2c5aa0, 0xe8e8e8, 0x222222, 0xd4a017];
+        for (let n = 0; n < 12; n++) {
+            const car = new THREE.Mesh(new THREE.BoxGeometry(.55, .22, .28), new THREE.MeshStandardMaterial({ color: cc[n % 5], roughness: .35, metalness: .5 }));
+            car.castShadow = true;
+            const ax = n % 2 === 0, sg = n % 4 < 2 ? 1 : -1;
+            car.userData = { ax, sg, p: Math.random() * 20 - 10, v: 1.2 + Math.random() * .8 };
+            car.position.y = .14;
+            if (!ax)
+                car.rotation.y = Math.PI / 2;
+            sc.add(car);
+            cars.push(car);
+        }
+        const N = 260, pp = new Float32Array(N * 3);
+        for (let n = 0; n < N; n++) {
+            pp[n * 3] = (Math.random() - .5) * 20;
+            pp[n * 3 + 1] = .4 + Math.random() * 5;
+            pp[n * 3 + 2] = (Math.random() - .5) * 20;
+        }
+        const pg = new THREE.BufferGeometry();
+        pg.setAttribute('position', new THREE.BufferAttribute(pp, 3));
+        const pts = new THREE.Points(pg, new THREE.PointsMaterial({ color: 0xffffff, size: .06, transparent: true, opacity: .55 }));
+        sc.add(pts);
+        const d = { roof: 0, garden: 0, tree: 0 };
+        let az = .8, ev = .6, dist = 19, moved = 0, down = null, raf, last = 0;
+        const cool = new THREE.Color(0x3fb8a8), warm = new THREE.Color(0xf2a23a), hot = new THREE.Color(0xe0442f), c = new THREE.Color(), wh = new THREE.Color(0xffffff);
+        const loop = t => {
+            raf = requestAnimationFrame(loop);
+            const dt = Math.min((t - last) / 1000, .05);
+            last = t;
+            ['roof', 'garden', 'tree'].forEach(k => d[k] += (L.current[k] - d[k]) * Math.min(1, dt * 4));
+            if (auto && !reduce && !down)
+                az += dt * .12;
+            cam.position.set(Math.sin(az) * Math.cos(ev) * dist, Math.sin(ev) * dist, Math.cos(az) * Math.cos(ev) * dist);
+            cam.lookAt(0, 1, 0);
+            ms.forEach(m => { const b = m.userData, k = Math.max(0, Math.min(1, (temp(b, d) - 33) / 13)); k < .5 ? c.copy(cool).lerp(warm, k * 2) : c.copy(warm).lerp(hot, (k - .5) * 2); m.material.color.copy(c).lerp(wh, .5); m.material.emissive.setHex(S.current === b.id ? 0x444444 : 0); b.roof.material.opacity = d.roof * .95; b.gd.scale.y = Math.max(.001, d.garden); });
+            trees.forEach(t => t.scale.setScalar(Math.max(.001, d.tree)));
+            if (!reduce) {
+                cars.forEach(q => { const u = q.userData; u.p += dt * u.v * u.sg; if (u.p > 11)
+                    u.p = -11; if (u.p < -11)
+                    u.p = 11; u.ax ? q.position.set(u.p, .14, .2 * u.sg) : q.position.set(.2 * u.sg, .14, u.p); });
+                const a = pg.attributes.position;
+                for (let n = 0; n < N; n++) {
+                    a.array[n * 3] += dt * (1.2 + d.tree * .3);
+                    a.array[n * 3 + 1] += Math.sin(t / 700 + n) * .004;
+                    if (a.array[n * 3] > 10)
+                        a.array[n * 3] = -10;
+                }
+                a.needsUpdate = true;
+            }
+            r.render(sc, cam);
+        };
+        raf = requestAnimationFrame(loop);
+        const cv = r.domElement;
+        cv.style.touchAction = 'none';
+        cv.style.display = 'block';
+        cv.style.width = '100%';
+        cv.style.height = '100%';
+        cv.onpointerdown = e => { down = { x: e.clientX, y: e.clientY }; moved = 0; cv.setPointerCapture(e.pointerId); };
+        cv.onpointermove = e => { if (!down)
+            return; const dx = e.clientX - down.x, dy = e.clientY - down.y; moved += Math.abs(dx) + Math.abs(dy); az -= dx * .006; ev = Math.max(.2, Math.min(1.4, ev + dy * .005)); down = { x: e.clientX, y: e.clientY }; };
+        cv.onpointerup = e => { if (moved < 6 && onPick) {
+            const rc = cv.getBoundingClientRect(), rr = new THREE.Raycaster();
+            rr.setFromCamera({ x: ((e.clientX - rc.left) / rc.width) * 2 - 1, y: -((e.clientY - rc.top) / rc.height) * 2 + 1 }, cam);
+            const h = rr.intersectObjects(ms)[0];
+            if (h)
+                onPick(h.object.userData.id);
+        } down = null; };
+        cv.onwheel = e => { e.preventDefault(); dist = Math.max(9, Math.min(28, dist + e.deltaY * .01)); };
+        const ro = new ResizeObserver(() => { r.setSize(W(), H()); cam.aspect = W() / H(); cam.updateProjectionMatrix(); });
+        ro.observe(el);
+        return () => { cancelAnimationFrame(raf); ro.disconnect(); r.dispose(); el.removeChild(cv); };
+    }, []);
+    return React.createElement("div", { ref: host, role: "img", "aria-label": label, className: "w-full h-full min-h-[320px]" });
+}
+/* ---- UI atoms ---- */
+const Card = ({ className = '', children }) => React.createElement("div", { className: 'rounded-2xl border border-line bg-card p-5 ' + className }, children);
+const Btn = ({ v = 'p', className = '', ...p }) => React.createElement("button", { ...p, className: 'inline-flex items-center justify-center gap-2 rounded-xl px-5 font-semibold transition active:scale-95 cursor-pointer ' + (v === 'p' ? 'bg-ac text-onac hover:brightness-110 ' : 'border border-line text-fg hover:border-ac ') + className });
+const THEMES = [['solar', 'Solar Light'], ['obsidian', 'Obsidian Dark'], ['emerald', 'Bio-Emerald']];
+const PAGES = [['home', 'Home'], ['studio', '3D Studio'], ['copilot', 'AI Copilot'], ['theme', 'Design System']];
+const go = p => { location.hash = p; };
+function Nav({ page, theme, setTheme }) {
+    return React.createElement("header", { className: "sticky top-0 z-20 glass border-b border-line", style: { top: 'env(safe-area-inset-top,0px)' } },
+        React.createElement("nav", { "aria-label": "Main", className: "max-w-6xl mx-auto px-4 flex items-center gap-3 h-16" },
+            React.createElement("a", { href: "#home", className: "flex items-center gap-2 font-head font-bold text-lg text-fg no-underline" },
+                React.createElement("svg", { width: "28", height: "28", viewBox: "0 0 28 28", "aria-hidden": "true" },
+                    React.createElement("circle", { cx: "14", cy: "14", r: "12", fill: "none", stroke: "var(--ac)", strokeWidth: "2.5" }),
+                    React.createElement("path", { d: "M14 22V12m0 0c0-4 3-6 7-6 0 4-3 6-7 6zm0 3c0-3-2-5-6-5 0 3 2 5 6 5z", stroke: "var(--ac2)", strokeWidth: "2", fill: "none" })),
+                "PranaGrid",
+                React.createElement("span", { className: "text-ac" }, "AI")),
+            React.createElement("ul", { className: "hidden md:flex gap-1 ml-6 list-none m-0 p-0" }, PAGES.map(([k, n]) => React.createElement("li", { key: k },
+                React.createElement("a", { href: '#' + k, "aria-current": page === k ? 'page' : undefined, className: 'px-3 rounded-lg inline-flex items-center no-underline text-sm font-medium ' + (page === k ? 'bg-ac text-onac' : 'text-mute hover:text-fg') }, n)))),
+            React.createElement("div", { className: "ml-auto flex items-center gap-2" },
+                React.createElement("label", { className: "sr-only", htmlFor: "th" }, "Theme"),
+                React.createElement("select", { id: "th", value: theme, onChange: e => setTheme(e.target.value), className: "rounded-xl border border-line bg-card text-fg px-2 text-sm cursor-pointer" }, THEMES.map(([k, n]) => React.createElement("option", { key: k, value: k }, n))),
+                React.createElement(Btn, { onClick: () => go('copilot'), className: "hidden sm:inline-flex text-sm" }, "Launch AI Solver"))),
+        React.createElement("div", { className: "md:hidden flex overflow-x-auto gap-1 px-3 pb-2" }, PAGES.map(([k, n]) => React.createElement("a", { key: k, href: '#' + k, "aria-current": page === k ? 'page' : undefined, className: 'px-3 rounded-lg inline-flex items-center whitespace-nowrap no-underline text-sm ' + (page === k ? 'bg-ac text-onac' : 'text-mute') }, n))));
+}
+function Counter({ to, suffix = '', dec = 0 }) {
+    const [v, setV] = useState(reduce ? to : 0);
+    useEffect(() => { if (reduce)
+        return; let s = null, raf; const f = t => { s = s || t; const p = Math.min((t - s) / 1600, 1); setV(to * (1 - Math.pow(1 - p, 3))); if (p < 1)
+        raf = requestAnimationFrame(f); }; raf = requestAnimationFrame(f); return () => cancelAnimationFrame(raf); }, [to]);
+    return React.createElement("span", null,
+        v.toFixed(dec),
+        suffix);
+}
+/* ---- Pages ---- */
+function Home() {
+    const [x, setX] = useState(0);
+    const d = { roof: x / 100, garden: x / 100, tree: x / 100 };
+    const t = avg(temp, d), a = avg(aqi, d);
+    return React.createElement("div", { className: "pg" },
+        React.createElement("section", { className: "max-w-6xl mx-auto px-4 pt-10 pb-8 grid lg:grid-cols-2 gap-8 items-center" },
+            React.createElement("div", null,
+                React.createElement("p", { className: "text-ac font-semibold text-sm tracking-wide uppercase" }, "Urban climate resilience"),
+                React.createElement("h1", { className: "font-head font-bold text-4xl md:text-6xl leading-tight mt-2 text-balance", style: { textWrap: 'balance' } }, "See which street is trapping heat \u2013 and fix it."),
+                React.createElement("p", { className: "text-mute text-lg mt-4 max-w-xl" }, "PranaGrid AI turns a city block into a 3D climate twin. Simulate cool roofs, vertical gardens and tree corridors, then get a budget-aware action plan."),
+                React.createElement("div", { className: "flex flex-wrap gap-3 mt-6" },
+                    React.createElement(Btn, { onClick: () => go('studio') }, "Open 3D Studio"),
+                    React.createElement(Btn, { v: "s", onClick: () => go('copilot') }, "Get my plan")),
+                React.createElement("dl", { className: "grid grid-cols-3 gap-3 mt-8" }, [['Impact (demo)', React.createElement(Counter, { to: 12480 }), 'trees simulated'], ['Avg cooling', React.createElement(Counter, { to: 8.5, dec: 1, suffix: "\u00B0C" }), 'max scenario'], ['AQI gain', React.createElement(Counter, { to: 55, suffix: " pts" }), 'max scenario']].map(([k, v, s]) => React.createElement("div", { key: k, className: "rounded-xl border border-line bg-card p-3" },
+                    React.createElement("dt", { className: "text-xs text-mute" }, k),
+                    React.createElement("dd", { className: "m-0 font-head font-bold text-2xl text-ac2" }, v),
+                    React.createElement("div", { className: "text-xs text-mute" }, s))))),
+            React.createElement(Card, { className: "p-3" },
+                React.createElement("div", { className: "h-[380px] rounded-xl overflow-hidden" },
+                    React.createElement(Scene, { lv: d, auto: true, label: "3D city block coloured by surface temperature with animated wind particles" })),
+                React.createElement("div", { className: "px-2 pt-3" },
+                    React.createElement("div", { className: "flex justify-between text-sm font-medium" },
+                        React.createElement("span", null, "Before: high heat"),
+                        React.createElement("span", null, "After: green canopy + cool roofs")),
+                    React.createElement("label", { className: "sr-only", htmlFor: "ba" }, "Green intervention level"),
+                    React.createElement("input", { id: "ba", type: "range", min: "0", max: "100", value: x, onChange: e => setX(+e.target.value) }),
+                    React.createElement("p", { className: "text-sm text-mute m-0", "aria-live": "polite" },
+                        "Avg surface temp ",
+                        React.createElement("b", { className: "text-fg" },
+                            t.toFixed(1),
+                            "\u00B0C"),
+                        " \u00B7 Avg AQI ",
+                        React.createElement("b", { className: "text-fg" }, a.toFixed(0)),
+                        " ",
+                        React.createElement("span", null, "(simulated model, not live sensors)"))))),
+        React.createElement("section", { className: "max-w-6xl mx-auto px-4 py-8", "aria-labelledby": "bt" },
+            React.createElement("h2", { id: "bt", className: "font-head font-bold text-3xl mb-5" }, "Why cities overheat"),
+            React.createElement("div", { className: "grid md:grid-cols-4 gap-4" },
+                React.createElement(Card, { className: "md:col-span-2 md:row-span-2" },
+                    React.createElement("h3", { className: "font-head text-xl font-bold m-0" }, "Heat islands"),
+                    React.createElement("p", { className: "text-mute" }, "Dark roofs, dense concrete and missing canopy can make built-up areas several degrees hotter than nearby green land, especially at night."),
+                    React.createElement("div", { className: "font-head text-6xl font-bold text-ac mt-6" }, "+3\u20138\u00B0C"),
+                    React.createElement("p", { className: "text-xs text-mute" }, "typical urban excess in hot, dense areas (illustrative range)")),
+                React.createElement(Card, null,
+                    React.createElement("h3", { className: "font-head font-bold m-0" }, "Trapped pollution"),
+                    React.createElement("p", { className: "text-mute text-sm" }, "Narrow street canyons slow airflow so particulates linger.")),
+                React.createElement(Card, null,
+                    React.createElement("h3", { className: "font-head font-bold m-0" }, "Cool roofs"),
+                    React.createElement("p", { className: "text-mute text-sm" }, "Reflective coatings cut roof heat gain.")),
+                React.createElement(Card, { className: "md:col-span-2" },
+                    React.createElement("h3", { className: "font-head font-bold m-0" }, "How PranaGrid works"),
+                    React.createElement("ol", { className: "text-mute text-sm pl-5 mb-0" },
+                        React.createElement("li", null, "Explore the 3D twin and find hotspots"),
+                        React.createElement("li", null, "Toggle interventions, see the temperature drop"),
+                        React.createElement("li", null, "Tell the Copilot your site and budget"),
+                        React.createElement("li", null, "Get a costed, ranked action plan"))))));
+}
+function Studio() {
+    const [on, setOn] = useState({ roof: true, garden: false, tree: false });
+    const [sel, setSel] = useState(null);
+    const d = { roof: +on.roof, garden: +on.garden, tree: +on.tree }, z0 = { roof: 0, garden: 0, tree: 0 };
+    const b = sel && CITY[sel - 1];
+    const hot = useMemo(() => [...CITY].sort((p, q) => q.base - p.base), []);
+    const [hi, setHi] = useState(0);
+    const tg = (k, n) => React.createElement("button", { key: k, "aria-pressed": on[k], onClick: () => setOn({ ...on, [k]: !on[k] }), className: 'rounded-xl border px-4 text-left cursor-pointer transition ' + (on[k] ? 'bg-ac text-onac border-ac' : 'border-line bg-card hover:border-ac') },
+        n,
+        React.createElement("span", { className: "block text-xs opacity-80" }, on[k] ? 'On' : 'Off'));
+    return React.createElement("div", { className: "pg max-w-6xl mx-auto px-4 py-8 grid lg:grid-cols-[1fr_340px] gap-5" },
+        React.createElement("div", null,
+            React.createElement("h1", { className: "font-head font-bold text-3xl m-0" }, "3D Simulation Studio"),
+            React.createElement("p", { className: "text-mute" }, "Drag to orbit, scroll to zoom, click a building to inspect it."),
+            React.createElement(Card, { className: "p-2" },
+                React.createElement("div", { className: "h-[460px] rounded-xl overflow-hidden" },
+                    React.createElement(Scene, { lv: d, sel: sel, onPick: setSel, label: "Interactive 3D neighbourhood; click buildings to see heat index and air quality" }))),
+            React.createElement("p", { className: "text-xs text-mute mt-2 mb-0" }, "Colour: teal = cooler, amber = warm, red = hot. Values come from a simplified demo model.")),
+        React.createElement("aside", { className: "flex flex-col gap-4", "aria-label": "Controls" },
+            React.createElement(Card, null,
+                React.createElement("h2", { className: "font-head font-bold text-lg m-0 mb-3" }, "Interventions"),
+                React.createElement("div", { className: "grid gap-2" },
+                    tg('roof', 'Cool Roofs'),
+                    tg('garden', 'Vertical Gardens'),
+                    tg('tree', 'Tree Corridors'))),
+            React.createElement(Card, null,
+                React.createElement("h2", { className: "font-head font-bold text-lg m-0" }, "Neighbourhood result"),
+                React.createElement("p", { className: "font-head text-4xl font-bold text-ac2 my-1", "aria-live": "polite" },
+                    "\u2212",
+                    (avg(temp, z0) - avg(temp, d)).toFixed(1),
+                    "\u00B0C"),
+                React.createElement("p", { className: "text-sm text-mute m-0" },
+                    "AQI improvement: ",
+                    React.createElement("b", { className: "text-fg" },
+                        (avg(aqi, z0) - avg(aqi, d)).toFixed(0),
+                        " pts"))),
+            React.createElement(Card, null,
+                React.createElement("h2", { className: "font-head font-bold text-lg m-0 mb-2" }, "Inspector"),
+                b ? React.createElement("div", { "aria-live": "polite" },
+                    React.createElement("div", { className: "text-sm text-mute" },
+                        "Building #",
+                        b.id,
+                        " \u00B7 ",
+                        b.h.toFixed(1) * 3 | 0,
+                        " floors approx."),
+                    React.createElement("div", { className: "grid grid-cols-2 gap-2 mt-2" },
+                        React.createElement("div", { className: "rounded-lg border border-line p-2" },
+                            React.createElement("div", { className: "text-xs text-mute" }, "Heat index"),
+                            React.createElement("b", { className: "text-xl" },
+                                (temp(b, d) + 3).toFixed(1),
+                                "\u00B0C")),
+                        React.createElement("div", { className: "rounded-lg border border-line p-2" },
+                            React.createElement("div", { className: "text-xs text-mute" }, "AQI"),
+                            React.createElement("b", { className: "text-xl" }, aqi(b, d).toFixed(0)))),
+                    React.createElement("p", { className: "text-sm text-mute mb-0" },
+                        "Saved by interventions: ",
+                        (temp(b, z0) - temp(b, d)).toFixed(1),
+                        "\u00B0C")) : React.createElement("p", { className: "text-sm text-mute m-0" }, "No building selected."),
+                React.createElement(Btn, { v: "s", className: "mt-3 w-full text-sm", onClick: () => { setSel(hot[hi % hot.length].id); setHi(hi + 1); } }, "Jump to next hotspot"))));
+}
+const CATALOG = [
+    { n: 'Cool roof reflective coating', c: 15000, dt: 3.0, aq: 2, why: 'Reflects sunlight, cutting roof heat gain.' },
+    { n: 'Native shade trees (Neem, Arjun, Jamun, Amaltas)', c: 6000, dt: 2.4, aq: 18, why: 'Canopy shade plus dust capture. Confirm species with a local nursery.' },
+    { n: 'Air-purifying indoor plants (areca palm, snake plant)', c: 2500, dt: .3, aq: 6, why: 'Small indoor comfort gain; limited effect on outdoor AQI.' },
+    { n: 'Vertical garden on west wall', c: 20000, dt: 1.8, aq: 10, why: 'Shades the hottest wall and adds evapotranspiration.' },
+    { n: 'Shade net or pergola over open terrace', c: 12000, dt: 1.5, aq: 0, why: 'Fast, cheap relief for exposed spaces.' },
+    { n: 'Water bowls + cross-ventilation fixes', c: 3000, dt: .6, aq: 0, why: 'Low-cost passive cooling.' }
+];
+const MULT = { Home: 1, 'College Campus': 8, Office: 4, Neighborhood: 15 };
+function Copilot() {
+    const [f, setF] = useState({ city: '', type: 'Home', budget: 50000 });
+    const [plan, setPlan] = useState(null);
+    const [msgs, setMsgs] = useState([{ r: 'ai', t: 'Hi! Fill the form and generate a plan, then ask me about trees, roofs, timings or cost.' }]);
+    const [q, setQ] = useState('');
+    const gen = e => {
+        e.preventDefault();
+        const m = MULT[f.type];
+        let left = +f.budget, items = [];
+        [...CATALOG].sort((a, b) => b.dt / b.c - a.dt / a.c).forEach(i => { const c = i.c * m; if (c <= left) {
+            left -= c;
+            items.push({ ...i, cost: c, dt: i.dt * (m > 1 ? .7 + .3 / m * 2 : 1), });
+        } });
+        const dt = Math.min(8, items.reduce((s, i) => s + i.dt, 0)), aq = Math.min(55, items.reduce((s, i) => s + i.aq, 0));
+        setPlan({ items, dt, aq, spent: f.budget - left, city: f.city || 'your site' });
+    };
+    const reply = t => { t = t.toLowerCase(); return t.includes('tree') ? 'Prefer large-canopy natives (Neem, Arjun, Jamun, Amaltas). Plant on the west and south sides and along street edges. Check species and spacing with the local forest dept or a nursery.' : t.includes('roof') ? 'A reflective white coating is usually the best cooling per rupee for flat roofs. Clean it yearly so it keeps reflecting.' : t.includes('time') || t.includes('outdoor') ? 'Avoid strenuous outdoor activity roughly 11:00–16:00 on hot days. When AQI is poor, prefer midday over early morning/late evening, when pollution often sits near the ground.' : t.includes('cost') || t.includes('budget') ? 'Costs here are rough demo estimates in ₹. Get local quotes before committing; start with cool roof + trees.' : 'I can help with trees, roofs, outdoor timings and costs. Try one of those.'; };
+    const send = e => { e.preventDefault(); if (!q.trim())
+        return; setMsgs([...msgs, { r: 'u', t: q }, { r: 'ai', t: reply(q) }]); setQ(''); };
+    const inp = 'w-full rounded-xl border border-line bg-bg text-fg px-3';
+    return React.createElement("div", { className: "pg max-w-6xl mx-auto px-4 py-8 grid lg:grid-cols-[360px_1fr] gap-5" },
+        React.createElement("form", { onSubmit: gen, className: "flex flex-col gap-4" },
+            React.createElement(Card, null,
+                React.createElement("h1", { className: "font-head font-bold text-2xl m-0 mb-3" }, "AI Resilience Copilot"),
+                React.createElement("label", { className: "text-sm font-medium", htmlFor: "c" }, "City or pin code"),
+                React.createElement("input", { id: "c", className: inp + ' mb-3', placeholder: "e.g. Jaipur, 302001", value: f.city, onChange: e => setF({ ...f, city: e.target.value }) }),
+                React.createElement("label", { className: "text-sm font-medium", htmlFor: "t" }, "Site type"),
+                React.createElement("select", { id: "t", className: inp + ' mb-3', value: f.type, onChange: e => setF({ ...f, type: e.target.value }) }, Object.keys(MULT).map(k => React.createElement("option", { key: k }, k))),
+                React.createElement("label", { className: "text-sm font-medium", htmlFor: "b" },
+                    "Budget: \u20B9",
+                    (+f.budget).toLocaleString('en-IN')),
+                React.createElement("input", { id: "b", type: "range", min: "5000", max: "1000000", step: "5000", value: f.budget, onChange: e => setF({ ...f, budget: e.target.value }) }),
+                React.createElement(Btn, { type: "submit", className: "w-full mt-3" }, "Generate plan"))),
+        React.createElement("div", { className: "flex flex-col gap-4" },
+            plan ? React.createElement(Card, { "aria-live": "polite" },
+                React.createElement("h2", { className: "font-head font-bold text-xl m-0" },
+                    "Plan for ",
+                    plan.city),
+                React.createElement("div", { className: "grid grid-cols-3 gap-3 my-4" }, [['Est. cooling', '−' + plan.dt.toFixed(1) + '°C'], ['AQI score', '+' + plan.aq.toFixed(0)], ['Spend', '₹' + plan.spent.toLocaleString('en-IN')]].map(([k, v]) => React.createElement("div", { key: k, className: "rounded-xl border border-line p-3" },
+                    React.createElement("div", { className: "text-xs text-mute" }, k),
+                    React.createElement("b", { className: "font-head text-2xl text-ac2" }, v)))),
+                plan.items.length ? React.createElement("ul", { className: "grid sm:grid-cols-2 gap-3 list-none p-0 m-0" }, plan.items.map(i => React.createElement("li", { key: i.n, className: "rounded-xl border border-line p-3" },
+                    React.createElement("b", null, i.n),
+                    React.createElement("p", { className: "text-sm text-mute my-1" }, i.why),
+                    React.createElement("div", { className: "text-xs" },
+                        "\u20B9",
+                        i.cost.toLocaleString('en-IN'),
+                        " \u00B7 \u2212",
+                        i.dt.toFixed(1),
+                        "\u00B0C \u00B7 AQI +",
+                        i.aq)))) : React.createElement("p", { className: "text-mute" }, "Budget too low for any item. Increase it a little."),
+                React.createElement("p", { className: "text-sm text-mute mb-0" }, "Safe timings: limit outdoor effort 11:00\u201316:00 on hot days. Figures are rule-based demo estimates, not engineered guarantees."))
+                : React.createElement(Card, null,
+                    React.createElement("p", { className: "text-mute m-0" }, "Your plan will appear here.")),
+            React.createElement(Card, null,
+                React.createElement("h2", { className: "font-head font-bold text-lg m-0 mb-2" }, "Ask the assistant"),
+                React.createElement("div", { className: "max-h-56 overflow-y-auto flex flex-col gap-2 mb-3", "aria-live": "polite" }, msgs.map((m, k) => React.createElement("div", { key: k, className: 'rounded-xl px-3 py-2 text-sm max-w-[85%] ' + (m.r === 'u' ? 'self-end bg-ac text-onac' : 'bg-bg border border-line') }, m.t))),
+                React.createElement("form", { onSubmit: send, className: "flex gap-2" },
+                    React.createElement("label", { className: "sr-only", htmlFor: "q" }, "Message"),
+                    React.createElement("input", { id: "q", className: inp, placeholder: "Which trees should I plant?", value: q, onChange: e => setQ(e.target.value) }),
+                    React.createElement(Btn, { type: "submit" }, "Send")),
+                React.createElement("p", { className: "text-xs text-mute mb-0 mt-2" }, "Demo assistant uses built-in rules; swap in an LLM API for production."))));
+}
+function ThemePage({ theme, setTheme }) {
+    const toks = ['bg', 'card', 'fg', 'mute', 'line', 'ac', 'onac', 'ac2'];
+    return React.createElement("div", { className: "pg max-w-6xl mx-auto px-4 py-8" },
+        React.createElement("h1", { className: "font-head font-bold text-3xl m-0" }, "Theme & Design System"),
+        React.createElement("p", { className: "text-mute" }, "Switch themes live. Every token below drives the whole app."),
+        React.createElement("div", { role: "radiogroup", "aria-label": "Theme", className: "flex flex-wrap gap-2 my-4" }, THEMES.map(([k, n]) => React.createElement("button", { key: k, role: "radio", "aria-checked": theme === k, onClick: () => setTheme(k), className: 'rounded-xl border px-5 cursor-pointer font-semibold ' + (theme === k ? 'bg-ac text-onac border-ac' : 'border-line bg-card') }, n))),
+        React.createElement("div", { className: "grid md:grid-cols-2 gap-4" },
+            React.createElement(Card, null,
+                React.createElement("h2", { className: "font-head font-bold text-lg mt-0" }, "Color tokens"),
+                React.createElement("div", { className: "grid grid-cols-4 gap-2" }, toks.map(t => React.createElement("div", { key: t, className: "text-xs" },
+                    React.createElement("div", { className: "h-12 rounded-lg border border-line", style: { background: `var(--${t})` } }),
+                    React.createElement("code", null,
+                        "--",
+                        t))))),
+            React.createElement(Card, null,
+                React.createElement("h2", { className: "font-head font-bold text-lg mt-0" }, "Typography"),
+                React.createElement("div", { className: "font-head font-bold text-4xl" }, "Display 36"),
+                React.createElement("div", { className: "font-head font-bold text-2xl" }, "Heading 24"),
+                React.createElement("div", { className: "text-base" }, "Body 16 / 1.5 \u2013 Inter for readable copy."),
+                React.createElement("div", { className: "text-sm text-mute" }, "Caption 14 muted")),
+            React.createElement(Card, null,
+                React.createElement("h2", { className: "font-head font-bold text-lg mt-0" }, "Buttons & inputs"),
+                React.createElement("div", { className: "flex flex-wrap gap-2 mb-3" },
+                    React.createElement(Btn, null, "Primary"),
+                    React.createElement(Btn, { v: "s" }, "Secondary")),
+                React.createElement("label", { htmlFor: "dm", className: "text-sm font-medium" }, "Sample input"),
+                React.createElement("input", { id: "dm", placeholder: "Type here", className: "w-full rounded-xl border border-line bg-bg px-3 mt-1" })),
+            React.createElement(Card, null,
+                React.createElement("h2", { className: "font-head font-bold text-lg mt-0" }, "Metric tile"),
+                React.createElement("div", { className: "rounded-xl border border-line p-4" },
+                    React.createElement("div", { className: "text-xs text-mute" }, "Avg cooling"),
+                    React.createElement("div", { className: "font-head font-bold text-4xl text-ac2" }, "\u22124.2\u00B0C")),
+                React.createElement("div", { className: "h-3 rounded-full bg-line mt-4 overflow-hidden" },
+                    React.createElement("div", { className: "h-full bg-ac", style: { width: '62%' } })))));
+}
+function App() {
+    const get = () => (location.hash || '#home').slice(1);
+    const [page, setPage] = useState(get());
+    const [theme, setT] = useState(() => { try {
+        const s = localStorage.getItem('pg-theme');
+        if (s)
+            return s;
+    }
+    catch (e) { } return matchMedia('(prefers-color-scheme: light)').matches ? 'solar' : 'obsidian'; });
+    const setTheme = t => { setT(t); try {
+        localStorage.setItem('pg-theme', t);
+    }
+    catch (e) { } };
+    useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
+    useEffect(() => { const h = () => { setPage(get()); scrollTo(0, 0); }; addEventListener('hashchange', h); return () => removeEventListener('hashchange', h); }, []);
+    const P = { home: React.createElement(Home, null), studio: React.createElement(Studio, null), copilot: React.createElement(Copilot, null), theme: React.createElement(ThemePage, { theme: theme, setTheme: setTheme }) }[page] || React.createElement(Home, null);
+    return React.createElement(React.Fragment, null,
+        React.createElement("a", { href: "#main", className: "sr-only focus:not-sr-only" }, "Skip to content"),
+        React.createElement(Nav, { page: page, theme: theme, setTheme: setTheme }),
+        React.createElement("main", { id: "main", key: page }, P),
+        React.createElement("footer", { className: "text-center text-sm text-mute py-8" }, "PranaGrid AI \u00B7 hackathon prototype \u00B7 simulated data"));
+}
+ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App, null));
+
+</script>
+</body>
+</html>
